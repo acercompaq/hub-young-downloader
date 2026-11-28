@@ -77,27 +77,15 @@ const argv = yargs(process.argv)
     }
     platform = platform === "hubyoung" ? "young" : "kids";
 
-    let token = argv.token;
-    let sessionId = null;
-    if (!token) ({ token, sessionId } = await getTokenByLogin(platform));
+    const token = argv.token || await getTokenByLogin(platform);
 
     let volumeIds = argv.volumeId
         ? String(argv.volumeId).split(",").map(v => v.trim()).filter(Boolean)
         : [];
 
-    if (!sessionId && argv.list) {
-        fail("Listing your books needs a login with your email, it doesn't work with a token.");
-    }
-    // With a pasted token there is no account session to list books with,
-    // so ask for the volume ID like before.
-    while (!sessionId && volumeIds.length === 0) {
-        const answer = prompt("Input the volume ID (several separated by commas): ", "");
-        volumeIds = answer.split(",").map(v => v.trim()).filter(Boolean);
-    }
-
     if (volumeIds.length === 0 || argv.list) {
         console.log("Fetching your books...");
-        const books = await listBooks(sessionId);
+        const books = await listBooks(token, platform);
         if (books.length === 0) fail("No books found on this account");
         books.forEach((b, i) => console.log(`${String(i + 1).padStart(3)}. ${b.title} (${b.id})`));
         if (argv.list) return;
@@ -141,16 +129,16 @@ async function getTokenByLogin(platform) {
         if (!email) {
             let token = "";
             while (!token) token = prompt("Input the token: ", "").trim();
-            return { token, sessionId: null };
+            return token;
         }
     }
     let password = "";
     // Hidden input: nothing is echoed, and the password is never stored.
     while (!password) password = prompt.hide("Input your password: ");
     console.log("Logging in...");
-    const session = await login(email, password, platform);
+    const token = await login(email, password, platform);
     console.log("Logged in.");
-    return session;
+    return token;
 }
 
 async function downloadBook(platform, volumeId, token, outputFile) {

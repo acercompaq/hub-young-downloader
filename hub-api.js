@@ -1,84 +1,94 @@
 // Talks to the HUB Scuola account APIs: logging in and listing books.
+// The requests copy what the website sends (taken from the browser's
+// Network tab).
 //
 // Nothing here writes credentials or tokens to disk or to the console.
 // Error messages only ever include HTTP status codes and field names.
 
 import fetch from "node-fetch";
 
-const BCE = "https://bce.mondadorieducation.it/app/mondadorieducation";
-// Step 1: Mondadori Education account login with email and password
-// (request shape taken from the browser).
-const ACCOUNT_LOGIN_URL = `${BCE}/login/hubLoginJsonp`;
-// The list of books ("prodotti") activated on the account.
-const LIBRARY_URL = `${BCE}/prodotto/listJsonp`;
-// Step 2 (NOT VERIFIED YET): turns the account session into the token that
-// ms-api.hubscuola.it wants in the "Token-Session" header.
+// Step 1: Mondadori Education account login with email and password.
+// Returns the account sessionId and a signed user (hubEncryptedUser).
+const ACCOUNT_LOGIN_URL = "https://bce.mondadorieducation.it/app/mondadorieducation/login/hubLoginJsonp";
+// Step 2: HUB's own login, which turns those into the "Token-Session" token.
 const HUB_LOGIN_URL = "https://ms-api.hubscuola.it/user/internalLogin";
+// The books on the account, for HUB Young or HUB Kids.
+const LIBRARY_URL = platform => `https://ms-api.hubscuola.it/getLibrary/${platform}?version=${APP_VERSION}&platform=web&app=v2`;
 
+const APP_VERSION = "7.7";
 const APP_NAMES = { young: "HUB Young", kids: "HUB Kids" };
+const USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+const siteHeaders = platform => ({
+    Accept: "application/json, text/plain, */*",
+    "Content-Type": "application/json",
+    Origin: `https://${platform}.hubscuola.it`,
+    Referer: `https://${platform}.hubscuola.it/`,
+    "User-Agent": USER_AGENT,
+});
 
 /**
- * Logs in with email and password.
- * @returns {Promise<{token: string, sessionId: string}>} token is the HUB
- *   "Token-Session", sessionId is the account session used for the book list.
+ * Logs in with email and password and returns the HUB "Token-Session".
+ * @param {string} email
+ * @param {string} password
+ * @param {"young"|"kids"} platform
  */
 export async function login(email, password, platform) {
-    // The site wraps the real JSON body inside another JSON object, so do the same.
-    const inner = {
-        idSito: "ED",
-        username: email,
-        password,
-        rememberMe: false,
-        domain: "hubscuola",
-        gRecaptchaResponse: "",
-        verifyRecaptcha: false,
-        addFullProfile: true,
-        addHubEncryptedUser: true,
-        refreshLocalData: true,
-        activatePromos: true,
-    };
+    // Step 1. The site wraps the real JSON body inside another JSON object,
+    // so do the same.
     const accountRes = await fetch(ACCOUNT_LOGIN_URL, {
         method: "POST",
         headers: {
-            "Content-Type": "application/json",
             Accept: "application/json, text/plain, */*",
+            "Content-Type": "application/json",
             Origin: "https://www.hubscuola.it",
             Referer: "https://www.hubscuola.it/",
+            "User-Agent": USER_AGENT,
         },
         body: JSON.stringify({
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(inner),
+            body: JSON.stringify({
+                idSito: "ED",
+                username: email,
+                password,
+                rememberMe: false,
+                domain: "hubscuola",
+                gRecaptchaResponse: "",
+                verifyRecaptcha: false,
+                addFullProfile: true,
+                addHubEncryptedUser: true,
+                refreshLocalData: true,
+                activatePromos: true,
+            }),
         }),
     });
-    const account = await readJson(accountRes, "account login");
-    if (account.result && String(account.result).toUpperCase() !== "OK") {
+    const account = await readJson(accountRes, "Account login");
+    if (String(account.result).toUpperCase() !== "OK") {
         throw new Error("Login failed: wrong email or password" + (account.message ? ` (${account.message})` : ""));
     }
-    const data = account.data || account;
-    const sessionId = data.sessionId || data.session?.id;
-    if (!sessionId) {
-        throw new Error(`Login failed: no session id in the account login response (fields: ${fieldList(account)}; data: ${fieldList(data)})`);
+    const data = account.data || {};
+    const sessionId = data.sessionId;
+    const jwt = data.hubEncryptedUser;
+    const username = data.profile?.username || data.fullProfile?.username || data.fullProfile?.valuesByName?.username;
+    if (!sessionId || !jwt || !username) {
+        throw new Error(`Login failed: the account login response is missing sessionId, hubEncryptedUser or username (fields: ${fieldList(data)})`);
     }
 
-    // The HUB token may already be in the login response.
-    let token = findToken(data, ["tokenSession", "hubToken", "tokenId"]);
-    if (!token) token = await hubLogin(data, sessionId, email, platform);
-    return { token, sessionId };
-}
-
-// NOT VERIFIED: best guess at how the site gets the Token-Session.
-async function hubLogin(data, sessionId, email, platform) {
+    // Step 2.
     const hubRes = await fetch(HUB_LOGIN_URL, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: siteHeaders(platform),
         body: JSON.stringify({
-            app: { name: APP_NAMES[platform], type: platform, version: "7.6" },
-            browser: { name: "Chrome", version: "120" },
-            os: { name: "Windows", version: "10" },
-            platform: "web",
-            tokenId: sessionId,
-            username: data.username || email,
+            userData: {
+                browser: { name: "Chrome", version: "158.0.0.0", major: "158" },
+                so: { name: "Windows", version: "10" },
+                app: { name: APP_NAMES[platform], type: platform, version: APP_VERSION },
+                platform: "web",
+                userAgent: USER_AGENT,
+            },
+            username,
+            sessionId,
+            jwt,
         }),
     });
     const hub = await readJson(hubRes, "HUB login");
@@ -90,47 +100,26 @@ async function hubLogin(data, sessionId, email, platform) {
 }
 
 /**
- * Lists the books activated on the account.
- * @param {string} sessionId the account session id returned by login()
+ * Lists the books on the account.
  * @returns {Promise<{id: string, title: string}[]>}
  */
-export async function listBooks(sessionId) {
+export async function listBooks(token, platform) {
+    const res = await fetch(LIBRARY_URL(platform), {
+        headers: { ...siteHeaders(platform), "Token-Session": token },
+    });
+    if (res.status === 401) throw new Error("Token not valid or expired, log in again");
+    const body = await readJson(res, "Book list");
+    const items = findBookArray(body);
+    if (!items) throw new Error(`Could not find the book list in the response (fields: ${fieldList(body)})`);
+
     const books = [];
     const seen = new Set();
-    for (let page = 1; page <= 50; page++) {
-        const params = new URLSearchParams({
-            idSito: "ED",
-            sessionId,
-            page: String(page),
-            action: "hubscuola",
-            type: "INT",
-            excludedClassiAnagrafiche: "RE-93,90-93",
-            publisher: "",
-            search: "",
-            sort: "date_desc",
-            tab: "attivati",
-            favorite: "false",
-            callback: "callback",
-        });
-        const res = await fetch(`${LIBRARY_URL}?${params}`, {
-            headers: { Referer: "https://www.hubscuola.it/", Cookie: `sessionId=${sessionId}` },
-        });
-        if (res.status === 401) throw new Error("Session expired, log in again");
-        const body = await readJson(res, "book list");
-        if (body.result && String(body.result).toUpperCase() !== "OK") {
-            throw new Error("Could not load the book list" + (body.message ? ` (${body.message})` : ""));
-        }
-        const items = findBookArray(body);
-        if (!items) throw new Error(`Could not find the book list in the response (fields: ${fieldList(body)})`);
-        let added = 0;
-        for (const item of items) {
-            const id = item.idVolume ?? item.volumeId ?? item.hubId ?? item.id;
-            if (id == null || seen.has(String(id))) continue;
-            seen.add(String(id));
-            added++;
-            books.push({ id: String(id), title: String(item.title ?? item.titolo ?? item.name ?? item.nome ?? `Book ${id}`) });
-        }
-        if (added === 0) break;
+    for (const item of items) {
+        if (!item || typeof item !== "object") continue;
+        const id = item.id ?? item.volumeId ?? item.idVolume ?? item.publicationId;
+        if (id == null || seen.has(String(id))) continue;
+        seen.add(String(id));
+        books.push({ id: String(id), title: String(item.title ?? item.name ?? item.titolo ?? `Book ${id}`) });
     }
     return books;
 }
