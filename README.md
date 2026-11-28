@@ -22,17 +22,32 @@ A tool that allows you to create an ofline backup of your books on HUB Young and
 
 ## How to Use
 
-1. Run the script by running in the terminal:
+### Log in with your email (easiest)
+
+1. Run the script:
    ```shell
    node index.js
    ```
-2. Open an login in your HUB Scuola account on your web browser.
-3. Open the book you'd like to download in the web reader.
-4. Select which platform you'd like to download from by typing its name as prompted.
-5. Copy the number from the url https://young.hubscuola.it/viewer/########?page=1 (url starts with kids for HUB Kids but it's the same thing) in the command line where it asks for the `Volume ID`.
-6. Now open the developer tools with F12 and refresh the page, now go under the network tab, on the list select the request that only has the volume ID (the blue one in the example below), then scroll down to the bottom in the new menu that opened, and copy the value where it says `token-session` (the red thing in the example, copy only the stuff that is where the red box is), and paste it when the program asks for a token.
+2. Pick the platform (`hubyoung` or `hubkids`).
+3. Enter your HUB Scuola email and password. The password is not shown while you type, and it is never saved anywhere.
+4. The script lists every book on your account. Type the numbers of the ones you want, for example `1,3,5-7`, or `all`.
+
+Useful options:
+
+- `node index.js -p hubyoung -e you@example.com` asks only for the password.
+- `-l` only lists your books, with their volume IDs, and exits.
+- `-a` downloads every book without asking.
+- `-v 12345` (or `-v 12345,67890`) downloads those volume IDs directly.
+
+### Use a token instead
+
+If you'd rather not log in through the script, press Enter at the email prompt (or pass `-t <token>`) and paste the token by hand:
+
+1. Open and log in to your HUB Scuola account in your web browser.
+2. Open any book in the web reader.
+3. Open the developer tools with F12 and refresh the page, now go under the network tab, on the list select the request that only has the volume ID (the blue one in the example below), then scroll down to the bottom in the new menu that opened, and copy the value where it says `token-session` (the red thing in the example, copy only the stuff that is where the red box is), and paste it when the program asks for a token.
 ![network tab](/network%20tab.png)
-7. You are now ready to download! Just press enter and it will do it all.
+4. With `-t` you can still pass `-v <volume ID>`, the number in the url https://young.hubscuola.it/viewer/########?page=1. Without it, the script lists your books so you can pick.
 
 ## Disclaimer
 

@@ -6,6 +6,7 @@ import fsExtra from "fs-extra";
 import fs from "fs/promises";
 import yargs from "yargs";
 import PromptSync from "prompt-sync";
+import { login, listBooks, parseSelection } from "./hub-api.js";
 
 const prompt = PromptSync({ sigint: true });
 
@@ -19,13 +20,30 @@ const argv = yargs(process.argv)
     })
     .option("volumeId", {
         alias: "v",
-        description: "Volume ID of the book to download",
+        description: "Volume ID of the book to download (comma-separated for several). Leave out to pick from your books",
         type: "string",
     })
     .option("token", {
         alias: "t",
-        description: "Token of the user",
+        description: "Token of the user (skips the login)",
         type: "string",
+    })
+    .option("email", {
+        alias: "e",
+        description: "Email to log in with (the password is always asked, hidden)",
+        type: "string",
+    })
+    .option("list", {
+        alias: "l",
+        description: "Only list the books on the account, don't download",
+        type: "boolean",
+        default: false
+    })
+    .option("all", {
+        alias: "a",
+        description: "Download every book on the account without asking",
+        type: "boolean",
+        default: false
     })
     .option("file", {
         alias: "f",
@@ -44,15 +62,6 @@ const argv = yargs(process.argv)
 
 
 (async () => {
-	await fsExtra.ensureDir("temp");
-
-	// make sure folder is empty
-	await fs.readdir("temp").then(async files => {
-		for (const file of files) {
-			await fsExtra.remove(`temp/${file}`);
-		}
-	});
-
     let platform = argv.platform;
 
     while (!platform) {
@@ -68,11 +77,79 @@ const argv = yargs(process.argv)
     }
     platform = platform === "hubyoung" ? "young" : "kids";
 
-    let volumeId = argv.volumeId;
-    while (!volumeId) volumeId = prompt("Input the volume ID: ");
+    const token = argv.token || await getTokenByLogin(platform);
 
-    let token = argv.token;
-    while (!token) token = prompt("Input the token: ");
+    let volumeIds = argv.volumeId
+        ? String(argv.volumeId).split(",").map(v => v.trim()).filter(Boolean)
+        : [];
+
+    if (volumeIds.length === 0 || argv.list) {
+        console.log("Fetching your books...");
+        const books = await listBooks(token, platform);
+        if (books.length === 0) fail("No books found on this account");
+        books.forEach((b, i) => console.log(`${String(i + 1).padStart(3)}. ${b.title} (${b.id})`));
+        if (argv.list) return;
+
+        let indexes = argv.all ? books.map((_, i) => i) : null;
+        while (!indexes) {
+            const answer = prompt("Which books do you want? (e.g. 1,3,5-7 or all): ");
+            indexes = parseSelection(answer, books.length);
+            if (!indexes) console.log(`Please enter numbers between 1 and ${books.length}, or "all"`);
+        }
+        volumeIds = indexes.map(i => books[i].id);
+    }
+
+    if (argv.file && volumeIds.length > 1) {
+        fail("--file can only be used when downloading a single book");
+    }
+
+    const failedBooks = [];
+    for (const [i, volumeId] of volumeIds.entries()) {
+        if (volumeIds.length > 1) console.log(`\n[${i + 1}/${volumeIds.length}] Book ${volumeId}`);
+        try {
+            await downloadBook(platform, volumeId, token, argv.file);
+        } catch (e) {
+            if (volumeIds.length === 1) throw e;
+            console.error(`Error: ${e.message || e}`);
+            failedBooks.push(volumeId);
+        }
+    }
+    if (failedBooks.length > 0) {
+        fail(`${failedBooks.length} of ${volumeIds.length} books failed: ${failedBooks.join(", ")}`);
+    }
+})().catch(e => {
+    console.error("Error:", e.message || e);
+    process.exit(1);
+});
+
+async function getTokenByLogin(platform) {
+    let email = argv.email;
+    if (!email) {
+        email = prompt("Input your email (or press Enter to paste a token instead): ", "").trim();
+        if (!email) {
+            let token = "";
+            while (!token) token = prompt("Input the token: ", "").trim();
+            return token;
+        }
+    }
+    let password = "";
+    // Hidden input: nothing is echoed, and the password is never stored.
+    while (!password) password = prompt.hide("Input your password: ");
+    console.log("Logging in...");
+    const token = await login(email, password, platform);
+    console.log("Logged in.");
+    return token;
+}
+
+async function downloadBook(platform, volumeId, token, outputFile) {
+	await fsExtra.ensureDir("temp");
+
+	// make sure folder is empty
+	await fs.readdir("temp").then(async files => {
+		for (const file of files) {
+			await fsExtra.remove(`temp/${file}`);
+		}
+	});
 
 	console.log("Fetching book info...");
 
@@ -203,7 +280,7 @@ const argv = yargs(process.argv)
             pageCount++;
         }
     }
-    const output = argv.file || `${sanitizeFileName(title)}.pdf`;
+    const output = outputFile || `${sanitizeFileName(title)}.pdf`;
     await merger.save(output);
 
     if (!argv.noCleanUp) fsExtra.removeSync("temp");
@@ -213,10 +290,7 @@ const argv = yargs(process.argv)
         console.warn(`Warning: ${failed.length} chapter(s) could not be downloaded and are missing: ${failed.join(", ")}`);
     }
 
-})().catch(e => {
-    console.error("Error:", e.message || e);
-    process.exit(1);
-});
+}
 
 function fail(message) {
     throw new Error(message);
