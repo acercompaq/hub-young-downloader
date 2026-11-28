@@ -5,42 +5,70 @@
 
 import fetch from "node-fetch";
 
-// Step 1: the Mondadori Education account login, which checks the email and
-// password and returns a session id.
-const ACCOUNT_LOGIN_URL = "https://bce.mondadorieducation.it/app/mondadorieducation/login/loginJsonp";
-// Step 2: HUB's own login, which turns that session id into the token
-// ("Token-Session") that the rest of the API wants.
+const BCE = "https://bce.mondadorieducation.it/app/mondadorieducation";
+// Step 1: Mondadori Education account login with email and password
+// (request shape taken from the browser).
+const ACCOUNT_LOGIN_URL = `${BCE}/login/hubLoginJsonp`;
+// The list of books ("prodotti") activated on the account.
+const LIBRARY_URL = `${BCE}/prodotto/listJsonp`;
+// Step 2 (NOT VERIFIED YET): turns the account session into the token that
+// ms-api.hubscuola.it wants in the "Token-Session" header.
 const HUB_LOGIN_URL = "https://ms-api.hubscuola.it/user/internalLogin";
-// The list of books on the account.
-const LIBRARY_URL = platform => `https://ms-api.hubscuola.it/getLibrary/${platform}?version=7.6&platform=web&app=v2`;
 
 const APP_NAMES = { young: "HUB Young", kids: "HUB Kids" };
 
 /**
- * Logs in with email and password and returns the HUB session token.
- * @param {string} email
- * @param {string} password
- * @param {"young"|"kids"} platform
+ * Logs in with email and password.
+ * @returns {Promise<{token: string, sessionId: string}>} token is the HUB
+ *   "Token-Session", sessionId is the account session used for the book list.
  */
 export async function login(email, password, platform) {
-    // Step 1: account login.
-    const params = new URLSearchParams({ username: email, password });
+    // The site wraps the real JSON body inside another JSON object, so do the same.
+    const inner = {
+        idSito: "ED",
+        username: email,
+        password,
+        rememberMe: false,
+        domain: "hubscuola",
+        gRecaptchaResponse: "",
+        verifyRecaptcha: false,
+        addFullProfile: true,
+        addHubEncryptedUser: true,
+        refreshLocalData: true,
+        activatePromos: true,
+    };
     const accountRes = await fetch(ACCOUNT_LOGIN_URL, {
         method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: params.toString(),
+        headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json, text/plain, */*",
+            Origin: "https://www.hubscuola.it",
+            Referer: "https://www.hubscuola.it/",
+        },
+        body: JSON.stringify({
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(inner),
+        }),
     });
     const account = await readJson(accountRes, "account login");
     if (account.result && String(account.result).toUpperCase() !== "OK") {
         throw new Error("Login failed: wrong email or password" + (account.message ? ` (${account.message})` : ""));
     }
     const data = account.data || account;
-    const sessionId = data.sessionId || data.tokenId || data.token;
+    const sessionId = data.sessionId || data.session?.id;
     if (!sessionId) {
-        throw new Error(`Login failed: no session id in the account login response (fields: ${fieldList(account)})`);
+        throw new Error(`Login failed: no session id in the account login response (fields: ${fieldList(account)}; data: ${fieldList(data)})`);
     }
 
-    // Step 2: HUB login.
+    // The HUB token may already be in the login response.
+    let token = findToken(data, ["tokenSession", "hubToken", "tokenId"]);
+    if (!token) token = await hubLogin(data, sessionId, email, platform);
+    return { token, sessionId };
+}
+
+// NOT VERIFIED: best guess at how the site gets the Token-Session.
+async function hubLogin(data, sessionId, email, platform) {
     const hubRes = await fetch(HUB_LOGIN_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -54,7 +82,7 @@ export async function login(email, password, platform) {
         }),
     });
     const hub = await readJson(hubRes, "HUB login");
-    const token = findToken(hub);
+    const token = findToken(hub, ["tokenId", "token", "tokenSession", "sessionToken"]);
     if (!token) {
         throw new Error(`Login failed: no token in the HUB login response (fields: ${fieldList(hub)})`);
     }
@@ -62,25 +90,47 @@ export async function login(email, password, platform) {
 }
 
 /**
- * Lists the books on the account.
+ * Lists the books activated on the account.
+ * @param {string} sessionId the account session id returned by login()
  * @returns {Promise<{id: string, title: string}[]>}
  */
-export async function listBooks(token, platform) {
-    const res = await fetch(LIBRARY_URL(platform), {
-        headers: { "Token-Session": token, "Content-Type": "application/json" },
-    });
-    if (res.status === 401) throw new Error("Token not valid or expired, log in again");
-    const body = await readJson(res, "book list");
-    const items = findBookArray(body);
-    if (!items) throw new Error(`Could not find the book list in the response (fields: ${fieldList(body)})`);
-
+export async function listBooks(sessionId) {
     const books = [];
     const seen = new Set();
-    for (const item of items) {
-        const id = item.id ?? item.volumeId ?? item.publicationId ?? item.idVolume;
-        if (id == null || seen.has(String(id))) continue;
-        seen.add(String(id));
-        books.push({ id: String(id), title: String(item.title ?? item.name ?? item.titolo ?? `Book ${id}`) });
+    for (let page = 1; page <= 50; page++) {
+        const params = new URLSearchParams({
+            idSito: "ED",
+            sessionId,
+            page: String(page),
+            action: "hubscuola",
+            type: "INT",
+            excludedClassiAnagrafiche: "RE-93,90-93",
+            publisher: "",
+            search: "",
+            sort: "date_desc",
+            tab: "attivati",
+            favorite: "false",
+            callback: "callback",
+        });
+        const res = await fetch(`${LIBRARY_URL}?${params}`, {
+            headers: { Referer: "https://www.hubscuola.it/", Cookie: `sessionId=${sessionId}` },
+        });
+        if (res.status === 401) throw new Error("Session expired, log in again");
+        const body = await readJson(res, "book list");
+        if (body.result && String(body.result).toUpperCase() !== "OK") {
+            throw new Error("Could not load the book list" + (body.message ? ` (${body.message})` : ""));
+        }
+        const items = findBookArray(body);
+        if (!items) throw new Error(`Could not find the book list in the response (fields: ${fieldList(body)})`);
+        let added = 0;
+        for (const item of items) {
+            const id = item.idVolume ?? item.volumeId ?? item.hubId ?? item.id;
+            if (id == null || seen.has(String(id))) continue;
+            seen.add(String(id));
+            added++;
+            books.push({ id: String(id), title: String(item.title ?? item.titolo ?? item.name ?? item.nome ?? `Book ${id}`) });
+        }
+        if (added === 0) break;
     }
     return books;
 }
@@ -99,10 +149,10 @@ async function readJson(res, what) {
 }
 
 // The token can be at the top level or under "data"/"user".
-function findToken(obj) {
+function findToken(obj, keys) {
     for (const node of [obj, obj?.data, obj?.user, obj?.data?.user]) {
         if (!node || typeof node !== "object") continue;
-        for (const key of ["tokenId", "token", "tokenSession", "sessionToken"]) {
+        for (const key of keys) {
             if (typeof node[key] === "string" && node[key]) return node[key];
         }
     }
@@ -112,7 +162,7 @@ function findToken(obj) {
 // The library can be a bare array, or wrapped in an object.
 function findBookArray(body) {
     if (Array.isArray(body)) return body;
-    for (const key of ["books", "library", "data", "items", "publications", "volumes"]) {
+    for (const key of ["books", "library", "data", "items", "prodotti", "products", "list", "results", "publications", "volumes"]) {
         if (Array.isArray(body?.[key])) return body[key];
         if (body?.[key] && typeof body[key] === "object") {
             const inner = findBookArray(body[key]);

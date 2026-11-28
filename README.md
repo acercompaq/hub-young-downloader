@@ -47,7 +47,7 @@ If you'd rather not log in through the script, press Enter at the email prompt (
 2. Open any book in the web reader.
 3. Open the developer tools with F12 and refresh the page, now go under the network tab, on the list select the request that only has the volume ID (the blue one in the example below), then scroll down to the bottom in the new menu that opened, and copy the value where it says `token-session` (the red thing in the example, copy only the stuff that is where the red box is), and paste it when the program asks for a token.
 ![network tab](/network%20tab.png)
-4. With `-t` you can still pass `-v <volume ID>`, the number in the url https://young.hubscuola.it/viewer/########?page=1. Without it, the script lists your books so you can pick.
+4. Enter the volume ID when asked (or pass `-v <volume ID>`): it's the number in the url https://young.hubscuola.it/viewer/########?page=1. Listing your books (`-l` or the picker) only works when you log in with your email.
 
 ## Disclaimer
 
